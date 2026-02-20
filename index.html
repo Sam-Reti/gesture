@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pinch-to-Click Buttons + Grab/Draw</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #0b1020;
+        font-family:
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          Roboto,
+          Arial,
+          sans-serif;
+        color: #e8eefc;
+      }
+
+      .hud {
+        position: fixed;
+        top: 12px;
+        left: 12px;
+        right: 12px;
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        z-index: 200;
+        pointer-events: none;
+      }
+
+      .panel {
+        background: rgba(20, 30, 55, 0.75);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        backdrop-filter: blur(10px);
+        padding: 10px 12px;
+        border-radius: 12px;
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+        font-size: 14px;
+        line-height: 1.35;
+        white-space: nowrap;
+        position: relative;
+      }
+
+      /* Canvases */
+      #videoCanvas,
+      #inkCanvas,
+      #overlayCanvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #videoCanvas {
+        z-index: 5;
+      }
+      #inkCanvas {
+        z-index: 10;
+      }
+      #overlayCanvas {
+        z-index: 40;
+        pointer-events: none; /* overlay never blocks buttons */
+      }
+      video {
+        display: none;
+      }
+
+      /* Fake window */
+      #window {
+        position: fixed;
+        left: 80px;
+        top: 140px;
+        width: 360px;
+        max-width: calc(100vw - 40px);
+        height: 220px;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 16px;
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+        z-index: 60;
+        overflow: hidden;
+        user-select: none;
+      }
+
+      #titlebar {
+        height: 44px;
+        display: flex;
+        align-items: center;
+        padding: 0 12px;
+        background: rgba(255, 255, 255, 0.06);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+        font-weight: 600;
+      }
+
+      /* Buttons */
+      .btn {
+        position: fixed;
+        z-index: 150; /* above canvases */
+        user-select: none;
+        cursor: pointer;
+
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        color: rgba(232, 238, 252, 0.95);
+        padding: 14px 16px;
+        border-radius: 14px;
+        font-weight: 650;
+        letter-spacing: 0.2px;
+        box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+        display: flex;
+        align-items: center;
+        gap: 40px;
+      }
+
+      .btn .pill {
+        font-size: 12px;
+        padding: 4px 8px;
+        border-radius: 999px;
+        background: rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+      }
+
+      /* Layout */
+      #toggleBtn {
+        top: 152px;
+        right: 12px;
+        z-index: 180;
+        background: rgba(0, 255, 180, 0.12);
+        border-color: rgba(0, 255, 180, 0.24);
+      }
+      #btnTL {
+        top: 70px;
+        left: 12px;
+      }
+      #btnTR {
+        top: 70px;
+        right: 12px;
+      }
+      #btnBL {
+        bottom: 12px;
+        left: 12px;
+      }
+      #btnBR {
+        bottom: 12px;
+        right: 12px;
+      }
+      #btnC {
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="hud">
+      <div class="panel" id="status">Starting…</div>
+      <div class="panel" id="modePanel">Mode: GRAB</div>
+    </div>
+
+    <div class="btn" id="toggleBtn">
+      Toggle Mode <span class="pill" id="toggleState">IDLE</span>
+    </div>
+
+    <div class="btn" id="btnTL">
+      Top Left <span class="pill" id="sTL">0</span>
+    </div>
+    <div class="btn" id="btnTR">
+      Top Right <span class="pill" id="sTR">0</span>
+    </div>
+    <div class="btn" id="btnBL">
+      Bottom Left <span class="pill" id="sBL">0</span>
+    </div>
+    <div class="btn" id="btnBR">
+      Bottom Right <span class="pill" id="sBR">0</span>
+    </div>
+    <div class="btn" id="btnC">Center <span class="pill" id="sC">0</span></div>
+
+    <div id="window">
+      <div id="titlebar">Gesture Window</div>
+      <div style="padding: 12px; font-size: 14px; opacity: 0.9">
+        GRAB: pinch on window to drag<br />
+        DRAW: pinch draws<br />
+        Click: buttons by pinching while the pinch-cursor is over them Toggle<br />
+        MODES: by pinching the toggle mode button
+      </div>
+    </div>
+
+    <canvas id="videoCanvas"></canvas>
+    <canvas id="inkCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <video id="video" playsinline></video>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+      const videoEl = document.getElementById("video");
+      const statusEl = document.getElementById("status");
+      const modePanel = document.getElementById("modePanel");
+
+      const videoCanvas = document.getElementById("videoCanvas");
+      const inkCanvas = document.getElementById("inkCanvas");
+      const overlayCanvas = document.getElementById("overlayCanvas");
+
+      const vctx = videoCanvas.getContext("2d", { alpha: false });
+      const ictx = inkCanvas.getContext("2d");
+      const octx = overlayCanvas.getContext("2d");
+
+      const windowEl = document.getElementById("window");
+
+      const toggleBtn = document.getElementById("toggleBtn");
+      const toggleState = document.getElementById("toggleState");
+
+      const btns = [
+        {
+          el: document.getElementById("btnTL"),
+          pill: document.getElementById("sTL"),
+          count: 0,
+          name: "TL",
+        },
+        {
+          el: document.getElementById("btnTR"),
+          pill: document.getElementById("sTR"),
+          count: 0,
+          name: "TR",
+        },
+        {
+          el: document.getElementById("btnBL"),
+          pill: document.getElementById("sBL"),
+          count: 0,
+          name: "BL",
+        },
+        {
+          el: document.getElementById("btnBR"),
+          pill: document.getElementById("sBR"),
+          count: 0,
+          name: "BR",
+        },
+        {
+          el: document.getElementById("btnC"),
+          pill: document.getElementById("sC"),
+          count: 0,
+          name: "C",
+        },
+      ];
+
+      // Allow mouse click for debugging too
+      btns.forEach((b) => b.el.addEventListener("click", () => bump(b)));
+      toggleBtn.addEventListener("click", () => toggleMode());
+
+      function bump(b) {
+        b.count++;
+        b.pill.textContent = String(b.count);
+      }
+
+      const MIRROR = true;
+
+      // Pinch tuning: increase slightly if it never pinches; decrease if always pinched.
+      const PINCH_THRESHOLD = 0.05;
+
+      // Button click logic
+      const CLICK_COOLDOWN_MS = 500;
+      const HOVER_PADDING_PX = 16;
+
+      let lastClickTs = 0;
+      let pinchArmed = true; // must release pinch to re-arm
+
+      const Mode = Object.freeze({ GRAB: "GRAB", DRAW: "DRAW" });
+      let mode = Mode.GRAB;
+
+      // Grab state
+      let dragging = false;
+      let dragOffsetX = 0;
+      let dragOffsetY = 0;
+
+      // Draw state
+      let isDrawing = false;
+      let lastPt = null;
+
+      function resizeCanvases() {
+        const dpr = window.devicePixelRatio || 1;
+        for (const c of [videoCanvas, inkCanvas, overlayCanvas]) {
+          c.width = Math.floor(window.innerWidth * dpr);
+          c.height = Math.floor(window.innerHeight * dpr);
+          const ctx = c.getContext("2d");
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+        ictx.lineJoin = "round";
+        ictx.lineCap = "round";
+        ictx.lineWidth = 6;
+        ictx.globalAlpha = 0.95;
+      }
+      window.addEventListener("resize", resizeCanvases);
+      resizeCanvases();
+
+      function dist(a, b) {
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }
+
+      function toScreenPx(lm) {
+        let x = lm.x;
+        if (MIRROR) x = 1 - x;
+        return { x: x * window.innerWidth, y: lm.y * window.innerHeight };
+      }
+
+      function pointInRect(px, py, rect, pad = 0) {
+        return (
+          px >= rect.left - pad &&
+          px <= rect.right + pad &&
+          py >= rect.top - pad &&
+          py <= rect.bottom + pad
+        );
+      }
+
+      function setMode(next) {
+        mode = next;
+        modePanel.textContent = `Mode: ${mode}`;
+        dragging = false;
+        isDrawing = false;
+        lastPt = null;
+      }
+
+      function toggleMode() {
+        setMode(mode === Mode.GRAB ? Mode.DRAW : Mode.GRAB);
+      }
+
+      function findHoveredButton(pt) {
+        const tRect = toggleBtn.getBoundingClientRect();
+        if (pointInRect(pt.x, pt.y, tRect, HOVER_PADDING_PX)) {
+          return { type: "toggle", rect: tRect };
+        }
+
+        for (const b of btns) {
+          const r = b.el.getBoundingClientRect();
+          if (pointInRect(pt.x, pt.y, r, HOVER_PADDING_PX)) {
+            return { type: "practice", b, rect: r };
+          }
+        }
+
+        return null;
+      }
+
+      const hands = new Hands({
+        locateFile: (file) =>
+          `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+      });
+
+      hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.7,
+        minTrackingConfidence: 0.7,
+      });
+
+      hands.onResults((results) => {
+        // Camera background
+        if (results.image) {
+          vctx.save();
+          if (MIRROR) {
+            vctx.translate(window.innerWidth, 0);
+            vctx.scale(-1, 1);
+          }
+          vctx.drawImage(
+            results.image,
+            0,
+            0,
+            window.innerWidth,
+            window.innerHeight,
+          );
+          vctx.restore();
+        }
+
+        octx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+
+        const lms = results.multiHandLandmarks?.[0];
+        if (!lms) {
+          statusEl.textContent = "No hand detected";
+          toggleState.textContent = "IDLE";
+          pinchArmed = true;
+          dragging = false;
+          isDrawing = false;
+          lastPt = null;
+          return;
+        }
+
+        const now = Date.now();
+
+        const thumbTip = lms[4];
+        const indexTip = lms[8];
+
+        const pinchDist = dist(thumbTip, indexTip);
+        const isPinching = pinchDist < PINCH_THRESHOLD;
+
+        // Re-arm click when pinch released
+        if (!isPinching) pinchArmed = true;
+
+        // Pinch midpoint cursor
+        const mid = {
+          x: (thumbTip.x + indexTip.x) / 2,
+          y: (thumbTip.y + indexTip.y) / 2,
+        };
+        const cursor = toScreenPx(mid);
+
+        // Find hovered button using pinch cursor
+        const hovered = findHoveredButton(cursor);
+
+        // Click detection: pinch began (armed) while hovering + cooldown
+        const canClick =
+          pinchArmed &&
+          isPinching &&
+          hovered &&
+          now - lastClickTs > CLICK_COOLDOWN_MS;
+
+        if (canClick) {
+          lastClickTs = now;
+          pinchArmed = false; // require release before another click
+
+          if (hovered.type === "toggle") toggleMode();
+          else bump(hovered.b);
+        }
+
+        // UI pills
+        if (hovered?.type === "toggle" && canClick)
+          toggleState.textContent = "CLICK";
+        else if (hovered?.type === "toggle") toggleState.textContent = "HOVER";
+        else toggleState.textContent = "IDLE";
+
+        // Draw pinch cursor
+        const r = hovered ? 6 : 10;
+        octx.beginPath();
+        octx.arc(cursor.x, cursor.y, r, 0, Math.PI * 2);
+        octx.strokeStyle = hovered
+          ? "rgba(0,255,180,0.95)"
+          : "rgba(255,255,255,0.6)";
+        octx.lineWidth = 3;
+        octx.stroke();
+
+        // Mode actions (but don't drag/draw when you're clicking buttons)
+        const interactingWithButton = !!hovered;
+
+        if (mode === Mode.GRAB) {
+          const rect = windowEl.getBoundingClientRect();
+
+          if (!interactingWithButton) {
+            if (isPinching && !dragging) {
+              const over =
+                cursor.x >= rect.left &&
+                cursor.x <= rect.right &&
+                cursor.y >= rect.top &&
+                cursor.y <= rect.bottom;
+
+              if (over) {
+                dragging = true;
+                dragOffsetX = cursor.x - rect.left;
+                dragOffsetY = cursor.y - rect.top;
+              }
+            } else if (!isPinching && dragging) {
+              dragging = false;
+            }
+
+            if (dragging) {
+              const newLeft = Math.max(
+                10,
+                Math.min(
+                  window.innerWidth - rect.width - 10,
+                  cursor.x - dragOffsetX,
+                ),
+              );
+              const newTop = Math.max(
+                60,
+                Math.min(
+                  window.innerHeight - rect.height - 10,
+                  cursor.y - dragOffsetY,
+                ),
+              );
+              windowEl.style.left = `${newLeft}px`;
+              windowEl.style.top = `${newTop}px`;
+            }
+          } else {
+            dragging = false;
+          }
+
+          isDrawing = false;
+          lastPt = null;
+        } else {
+          dragging = false;
+
+          if (!interactingWithButton && isPinching) {
+            if (!isDrawing) {
+              isDrawing = true;
+              lastPt = { x: cursor.x, y: cursor.y };
+            } else {
+              const move = Math.hypot(cursor.x - lastPt.x, cursor.y - lastPt.y);
+              if (move > 1.5) {
+                ictx.beginPath();
+                ictx.moveTo(lastPt.x, lastPt.y);
+                ictx.lineTo(cursor.x, cursor.y);
+                ictx.strokeStyle = "rgba(255,255,255,0.95)";
+                ictx.stroke();
+                lastPt = { x: cursor.x, y: cursor.y };
+              }
+            }
+          } else {
+            isDrawing = false;
+            lastPt = null;
+          }
+        }
+
+        statusEl.textContent = `mode:${mode} | pinch:${isPinching ? "YES" : "no"} | dist:${pinchDist.toFixed(3)} | btn:${hovered ? hovered.type : "none"} | armed:${pinchArmed}`;
+      });
+
+      async function start() {
+        statusEl.textContent = "Requesting camera…";
+
+        const camera = new Camera(videoEl, {
+          onFrame: async () => hands.send({ image: videoEl }),
+          width: 1280,
+          height: 720,
+        });
+
+        try {
+          await camera.start();
+          statusEl.textContent =
+            "Camera started — pinch over a button to click it";
+          modePanel.textContent = `Mode: ${mode}`;
+        } catch (e) {
+          console.error(e);
+          statusEl.textContent =
+            "Camera failed. Use http://localhost and allow permissions.";
+        }
+      }
+
+      start();
+    </script>
+  </body>
+</html>
