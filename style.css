@@ -1,0 +1,195 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #0b1020;
+  font-family:
+    system-ui,
+    -apple-system,
+    Segoe UI,
+    Roboto,
+    Arial,
+    sans-serif;
+  color: #e8eefc;
+}
+
+/* HUD */
+.hud {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  z-index: 200;
+  pointer-events: none;
+}
+
+.panel {
+  background: rgba(20, 30, 55, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(10px);
+  padding: 10px 12px;
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  font-size: 14px;
+  white-space: nowrap;
+}
+
+/* Canvases */
+#videoCanvas,
+#inkCanvas,
+#overlayCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#videoCanvas {
+  z-index: 5;
+}
+#inkCanvas {
+  z-index: 10;
+}
+#overlayCanvas {
+  z-index: 40;
+  pointer-events: none;
+}
+
+video {
+  display: none;
+}
+
+.window {
+  position: fixed;
+  left: 80px;
+  top: 140px;
+  width: 360px;
+  height: 240px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+  z-index: 60;
+  overflow: hidden;
+  user-select: none;
+}
+
+.windowHeader {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+  cursor: grab;
+}
+
+.windowBody {
+  height: calc(100% - 44px);
+  overflow: auto;
+  padding: 12px;
+}
+
+#titlebar {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  font-weight: 600;
+}
+
+.window-body {
+  padding: 12px;
+  font-size: 14px;
+  opacity: 0.9;
+}
+
+/* Buttons */
+.btn {
+  position: fixed;
+  z-index: 150;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 40px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+}
+
+.pill {
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+/* Toolbar */
+.toolbar {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  padding: 10px 12px;
+  border-radius: 18px;
+  margin-bottom: 100px;
+  background: rgba(20, 30, 55, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+
+/* Toolbar button */
+.tbtn {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(232, 238, 252, 0.95);
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-weight: 650;
+  letter-spacing: 0.2px;
+  cursor: pointer;
+  user-select: none;
+
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tbtn.primary {
+  background: rgba(0, 255, 180, 0.14);
+  border-color: rgba(0, 255, 180, 0.28);
+}
+
+.divider {
+  width: 1px;
+  height: 28px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 2px;
+}
+
+/* Reuse pill style, but make it a little tighter for toolbar */
+.pill {
+  font-size: 12px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
