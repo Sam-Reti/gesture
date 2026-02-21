@@ -14,6 +14,11 @@ const toggleBtn = document.getElementById("toggleBtn");
 const modeLabel = document.getElementById("modeLabel");
 const clearBtn = document.getElementById("clearBtn");
 
+const staffBtn = document.getElementById("staffBtn");
+
+// Gesture capture so “pinch on note” doesn’t also drag the window
+let gestureCapture = null; // "note" | null
+let notePinchOwner = null; // which hand key started the note drag
 const SMOOTHING = 0.25;
 const handFilters = new Map(); // key -> { x, y, d }
 
@@ -55,6 +60,7 @@ const btns = [
 btns.forEach((b) => b.el.addEventListener("click", () => bump(b)));
 if (toggleBtn) toggleBtn.addEventListener("click", toggleMode);
 if (clearBtn) clearBtn.addEventListener("click", clearInk);
+if (staffBtn) staffBtn.addEventListener("click", toggleStaffWindow);
 
 function bump(b) {
   b.count++;
@@ -172,6 +178,23 @@ function makeWindow(root) {
     lastScrollY: 0,
   };
 }
+function registerWindow(root) {
+  const w = makeWindow(root);
+  if (!w) return null;
+
+  // prevent duplicates
+  if (!windows.some((x) => x.root === w.root)) {
+    windows.push(w);
+  }
+  bringToFront(w);
+  return w;
+}
+
+function unregisterWindow(w) {
+  if (!w) return;
+  const idx = windows.findIndex((x) => x.root === w.root);
+  if (idx >= 0) windows.splice(idx, 1);
+}
 
 function findWindowUnderPoint(pt) {
   const sorted = [...windows].sort((a, b) => {
@@ -222,8 +245,11 @@ function getButtonCandidates() {
     out.push({ type: "toggle", rect: toggleBtn.getBoundingClientRect() });
   if (clearBtn)
     out.push({ type: "clear", rect: clearBtn.getBoundingClientRect() });
+  if (staffBtn)
+    out.push({ type: "staff", rect: staffBtn.getBoundingClientRect() });
 
   for (const b of btns) {
+    if (!b?.el) continue;
     out.push({ type: "practice", b, rect: b.el.getBoundingClientRect() });
   }
 
@@ -418,12 +444,16 @@ hands.onResults((results) => {
     lastClickTs = now;
     pinchArmed = false;
 
-    // ✅ FIX: use hoveredBtn (not hovered)
-    if (hoveredBtn.type === "toggle") toggleMode();
-    else if (hoveredBtn.type === "clear") clearInk();
-    else if (hoveredBtn.type === "practice" && hoveredBtn.b) bump(hoveredBtn.b);
+    if (hoveredBtn.type === "toggle") {
+      toggleMode();
+    } else if (hoveredBtn.type === "clear") {
+      clearInk();
+    } else if (hoveredBtn.type === "staff") {
+      toggleStaffWindow();
+    } else if (hoveredBtn.type === "practice" && hoveredBtn.b) {
+      bump(hoveredBtn.b);
+    }
   }
-
   // cursors
   states.forEach((s, i) => {
     octx.beginPath();
@@ -504,6 +534,9 @@ hands.onResults((results) => {
           newW,
           newH,
         );
+        if (globalResize?.win?._syncCanvasSize) {
+          globalResize.win._syncCanvasSize();
+        }
 
         octx.beginPath();
         octx.moveTo(primary.cursor.x, primary.cursor.y);
@@ -559,8 +592,11 @@ hands.onResults((results) => {
   // ------------------------------------------------------------
   // 3) PINCH-DRAG — pinch anywhere on window to drag
   // ------------------------------------------------------------
-  const blockDrag = resizeThisFrame || didScroll || interactingWithButton;
-
+  const blockDrag =
+    resizeThisFrame ||
+    didScroll ||
+    interactingWithButton ||
+    gestureCapture === "note";
   if (mode === Mode.GRAB && !blockDrag) {
     const w = findWindowUnderPoint(uiCursor);
 
@@ -670,12 +706,343 @@ hands.onResults((results) => {
       ` | btn:${hoveredBtn ? hoveredBtn.type : "none"}` +
       ` | labels:${label0 || "-"}+${label1 || "-"}`;
   }
+
+  // --- Staff note interaction (GRAB mode only) ---
+  if (staffWindow && staffCanvas && staffCtx) {
+    drawStaff();
+
+    // Only allow note dragging when:
+    // - GRAB mode
+    // - not resizing
+    // - not two-finger scrolling
+    // - not over toolbar buttons
+    const allowNote =
+      mode === Mode.GRAB &&
+      !resizeThisFrame &&
+      !didScroll &&
+      !interactingWithButton;
+
+    const hit = staffWindow._noteHit;
+
+    // If we’re already dragging the note, keep using the same hand that started it
+    const ownerState = notePinchOwner
+      ? states.find((s) => s._key === notePinchOwner)
+      : null;
+
+    // If the hand that started the note drag disappears, drop the drag + capture
+    if (
+      gestureCapture === "note" &&
+      note.dragging &&
+      notePinchOwner &&
+      !ownerState
+    ) {
+      note.dragging = false;
+      gestureCapture = null;
+      notePinchOwner = null;
+    }
+
+    if (allowNote && hit) {
+      const bodyRect = staffWindow.body.getBoundingClientRect();
+      const inBody = pointInRect(uiCursor.x, uiCursor.y, bodyRect, 0);
+
+      if (inBody) {
+        const localX = uiCursor.x - bodyRect.left;
+        const localY = uiCursor.y - bodyRect.top;
+
+        const dx = localX - hit.x;
+        const dy = localY - hit.y;
+        const overNote = Math.hypot(dx, dy) <= hit.r;
+
+        // START note drag (capture pinch) when pinching on the note
+        if (primary.pinch && overNote && !note.dragging) {
+          bringToFront(staffWindow);
+
+          gestureCapture = "note";
+          notePinchOwner = primary._key;
+
+          note.dragging = true;
+          note.dragDX = dx;
+          note.dragDY = dy;
+
+          // play immediately when grabbed
+          if (note.step !== lastPlayedStep) {
+            lastPlayedStep = note.step;
+            playStep(note.step);
+          }
+        }
+
+        // If dragging, use the owner hand’s pinch state (more stable than relying on primary index)
+        const activeHand = ownerState || primary;
+
+        // END note drag when that owner hand unpinches
+        if (note.dragging && !activeHand.pinch) {
+          note.dragging = false;
+          gestureCapture = null;
+          notePinchOwner = null;
+        }
+
+        // UPDATE note while dragging
+        if (note.dragging && activeHand.pinch) {
+          const marginX = hit.marginX;
+          const usableW = hit.W - 2 * marginX;
+
+          const x = clamp(localX - note.dragDX, marginX, hit.W - marginX);
+          note.xNorm = usableW > 0 ? (x - marginX) / usableW : 0.5;
+
+          const spacing = hit.spacing;
+          const staffBottom = hit.staffBottom;
+          const stepDy = spacing / 2;
+
+          const rawStep = (staffBottom - (localY - note.dragDY)) / stepDy;
+          const step = Math.round(rawStep);
+
+          const maxStep = STAFF_MIDI_BY_STEP.length - 1;
+          note.step = clamp(step, 0, maxStep);
+
+          if (note.step !== lastPlayedStep) {
+            lastPlayedStep = note.step;
+            playStep(note.step);
+          }
+        }
+      } else {
+        // If we’re outside the staff body and the pinch is released, stop.
+        const activeHand = ownerState || primary;
+        if (note.dragging && !activeHand.pinch) {
+          note.dragging = false;
+          gestureCapture = null;
+          notePinchOwner = null;
+        }
+      }
+    } else {
+      // If note interactions are not allowed, release capture
+      if (note.dragging) {
+        note.dragging = false;
+      }
+      if (gestureCapture === "note") {
+        gestureCapture = null;
+        notePinchOwner = null;
+      }
+    }
+  }
 });
 
 function clearInk() {
   ictx.clearRect(0, 0, inkCanvas.width, inkCanvas.height);
 }
 
+// --------------------
+// Music staff window
+// --------------------
+let staffWindow = null; // will be a "window" object (same shape as others)
+let staffCanvas = null;
+let staffCtx = null;
+
+let note = {
+  step: 4, // staff step index (0 = bottom line, 1 = space, etc)
+  xNorm: 0.65, // 0..1 within staff canvas
+  dragging: false,
+  dragDX: 0,
+  dragDY: 0,
+};
+
+let lastPlayedStep = null;
+
+let audioCtx = null;
+let masterGain = null;
+
+function ensureAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = 0.12;
+  masterGain.connect(audioCtx.destination);
+}
+
+function midiToFreq(m) {
+  return 440 * Math.pow(2, (m - 69) / 12);
+}
+
+// Treble staff mapping (simple, diatonic steps).
+// step 0 = bottom line (E4), 1=F4, 2=G4, 3=A4, 4=B4, 5=C5, 6=D5, 7=E5, 8=F5, 9=G5, 10=A5, 11=B5, 12=C6
+const STAFF_MIDI_BY_STEP = [64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84];
+
+function playStep(step) {
+  ensureAudio();
+  if (!audioCtx) return;
+
+  const midi =
+    STAFF_MIDI_BY_STEP[clamp(step, 0, STAFF_MIDI_BY_STEP.length - 1)];
+  const freq = midiToFreq(midi);
+
+  const t = audioCtx.currentTime;
+
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+
+  // quick pluck-ish envelope
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.9, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+
+  osc.frequency.setValueAtTime(freq, t);
+  osc.type = "sine";
+
+  osc.connect(g);
+  g.connect(masterGain);
+
+  osc.start(t);
+  osc.stop(t + 0.22);
+}
+function toggleStaffWindow() {
+  // audio must be started by a user gesture, this is one
+  ensureAudio();
+  if (audioCtx?.state === "suspended") audioCtx.resume();
+
+  // 1) if exists -> remove/hide (and unregister)
+  if (staffWindow?.root && document.body.contains(staffWindow.root)) {
+    unregisterWindow(staffWindow);
+    staffWindow.root.remove();
+    staffWindow = null;
+    staffCanvas = null;
+    staffCtx = null;
+    return;
+  }
+
+  // 2) create DOM for a new window
+  const root = document.createElement("div");
+  root.className = "window";
+  root.id = "winStaff";
+  root.style.left = "520px";
+  root.style.top = "140px";
+  root.style.width = "420px";
+  root.style.height = "260px";
+
+  const header = document.createElement("div");
+  header.className = "windowHeader";
+  header.textContent = "Music Staff";
+
+  const body = document.createElement("div");
+  body.className = "windowBody";
+  body.style.padding = "8px";
+  body.style.overflow = "hidden"; // canvas-only window, no scroll
+
+  const canvas = document.createElement("canvas");
+  canvas.style.width = "100%";
+  canvas.style.height = "100%";
+  canvas.style.display = "block";
+  body.appendChild(canvas);
+
+  root.appendChild(header);
+  root.appendChild(body);
+  document.body.appendChild(root);
+
+  // 3) ✅ RULE: ALWAYS register new windows (so grab/resize works)
+  staffWindow = registerWindow(root);
+  if (!staffWindow) {
+    root.remove();
+    return;
+  }
+
+  staffCanvas = canvas;
+  staffCtx = staffCanvas.getContext("2d");
+
+  // 4) canvas pixel-size sync (needed for crisp drawing + correct hit testing)
+  function syncCanvasSize() {
+    if (!staffWindow || !staffCanvas) return;
+    const r = staffWindow.body.getBoundingClientRect();
+    staffCanvas.width = Math.max(1, Math.floor(r.width));
+    staffCanvas.height = Math.max(1, Math.floor(r.height));
+  }
+
+  staffWindow._syncCanvasSize = syncCanvasSize;
+  syncCanvasSize();
+
+  // optional: draw immediately
+  drawStaff();
+}
+
+function drawStaff() {
+  if (!staffWindow || !staffCanvas || !staffCtx) return;
+
+  // keep canvas synced when resized
+  if (staffWindow._syncCanvasSize) staffWindow._syncCanvasSize();
+
+  const ctx = staffCtx;
+  const W = staffCanvas.width;
+  const H = staffCanvas.height;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // background
+  ctx.fillStyle = "rgba(255,255,255,0.06)";
+  ctx.fillRect(0, 0, W, H);
+
+  // staff layout
+  const marginX = Math.round(W * 0.08);
+  const centerY = Math.round(H * 0.52);
+  const spacing = Math.max(10, Math.round(H * 0.07));
+
+  const staffTop = centerY - 2 * spacing;
+  const staffBottom = centerY + 2 * spacing;
+
+  // lines
+  ctx.strokeStyle = "rgba(232,238,252,0.75)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 5; i++) {
+    const y = staffTop + i * spacing;
+    ctx.beginPath();
+    ctx.moveTo(marginX, y);
+    ctx.lineTo(W - marginX, y);
+    ctx.stroke();
+  }
+
+  // note position
+  const maxStep = STAFF_MIDI_BY_STEP.length - 1;
+  note.step = clamp(note.step, 0, maxStep);
+
+  const stepDy = spacing / 2;
+  const y = staffBottom - note.step * stepDy;
+  const x = marginX + note.xNorm * (W - 2 * marginX);
+
+  // ledger line if needed
+  ctx.strokeStyle = "rgba(232,238,252,0.6)";
+  ctx.lineWidth = 2;
+  if (y < staffTop - 1 || y > staffBottom + 1) {
+    ctx.beginPath();
+    ctx.moveTo(x - 24, y);
+    ctx.lineTo(x + 24, y);
+    ctx.stroke();
+  }
+
+  // note head
+  ctx.fillStyle = "rgba(0,255,180,0.95)";
+  ctx.beginPath();
+  ctx.ellipse(x, y, 12, 9, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = "rgba(0,0,0,0.35)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // label
+  const midi = STAFF_MIDI_BY_STEP[note.step];
+  ctx.fillStyle = "rgba(232,238,252,0.85)";
+  ctx.font = "14px system-ui, -apple-system, Segoe UI, Roboto, Arial";
+  ctx.fillText(`Step ${note.step} | MIDI ${midi}`, marginX, 22);
+
+  // cache note hit
+  staffWindow._noteHit = {
+    x,
+    y,
+    r: 18,
+    marginX,
+    spacing,
+    staffTop,
+    staffBottom,
+    W,
+    H,
+  };
+}
 // ----- start camera loop -----
 async function start() {
   if (statusEl) statusEl.textContent = "Requesting camera…";
